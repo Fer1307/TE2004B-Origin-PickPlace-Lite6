@@ -1,0 +1,77 @@
+# =====================================================================
+#  TE2004B-Origin-PickPlace-Lite6 - qué NO se sube
+# =====================================================================
+
+# ---------- Secretos ----------
+.env
+.env.*
+*password*
+*secret*
+*.pem
+*.key
+
+# ---------- Modelos de terceros (licencia de UFACTORY) ----------
+# La macro los usa si están en cad/3d_robot/, pero no se publican.
+cad/3d_robot/
+*.SLDPRT
+*.SLDASM
+
+# ---------- FreeCAD ----------
+*.FCStd1
+*.FCBak
+*.FCStd.bak
+
+# ---------- MATLAB ----------
+*.asv
+*.autosave
+*.m~
+*.mex*
+slprj/
+codegen/
+*_ert_rtw/
+*_grt_rtw/
+*.slxc
+# carpeta de trabajo que genera el deploy a la Raspberry Pi
+MATLAB_ws/
+# capturas y figuras que guardan los scripts al correr
+captura_*.png
+captura_*.jpg
+
+# ---------- MATLAB Coder / C ----------
+*.elf
+*.o
+*.obj
+*.a
+*.so
+build/
+
+# ---------- Python ----------
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ipynb_checkpoints/
+
+# ---------- Archivos que se generan en cada corrida (Pi) ----------
+# Se versionan: params.txt, calib_robot.txt, home.txt, movimientos_prueba.txt
+*.tmp
+*.ppm
+movimientos.txt
+calib_cam.txt
+*.log
+
+# ---------- Sistema operativo y editores (Linux / Mac / Windows) ----------
+.DS_Store
+._*
+Thumbs.db
+desktop.ini
+*~
+*.swp
+*.swo
+.vscode/
+.idea/
+
+# ---------- Comprimidos ----------
+*.zip
+*.tar.gz

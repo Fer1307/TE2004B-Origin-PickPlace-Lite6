@@ -1,0 +1,23 @@
+# Finales de línea iguales en Linux y Mac (LF) para todo el texto
+* text=auto eol=lf
+
+# Código
+*.m          text eol=lf
+*.py         text eol=lf
+*.FCMacro    text eol=lf
+*.sh         text eol=lf
+*.txt        text eol=lf
+*.md         text eol=lf
+
+# Binarios: no se comparan ni se tocan los finales de línea
+*.stl        binary
+*.png        binary
+*.jpg        binary
+*.mat        binary
+*.FCStd      binary
+*.pdf        binary
+*.docx       binary
+
+# STEP es texto, pero muy grande para mostrar diferencias
+*.step       -diff
+*.STEP       -diff

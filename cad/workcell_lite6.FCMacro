@@ -1,0 +1,710 @@
+# -*- coding: utf-8 -*-
+"""
+Celda pick & place - UFACTORY Lite 6 (Team Origin, TE2004B, Tec de Monterrey Puebla)
+Macro de FreeCAD 1.x. Correr: Macro > Macros... > elegir este archivo > Ejecutar.
+
+Unidades: mm. Origen (0,0,0) = piso, bajo la esquina DELANTERA IZQUIERDA de la mesa.
+  +X = a lo largo del borde de 1200 mm (izquierda -> derecha, visto por el operador)
+  +Y = profundidad, borde delantero (operador / paro de emergencia) -> borde trasero (robot)
+  +Z = arriba. La superficie de la mesa está en Z = TABLE["height"].
+
+Todo vive en los bloques de parámetros. Se cambia un número, se vuelve a correr y la escena
+se reconstruye. MEDIDO = medido en el laboratorio; EST = estimado de fotos (re-medir).
+
+Archivos que usa (rutas relativas a esta macro):
+  parts/piece_*.stl, parts/tray_target.stl, parts/camera_extensor.stl   <- en el repo
+  3d_robot/Lite 6(LI10XX).STEP        <- opcional, de UFACTORY (no se sube al repo)
+  UGREEN_CM831.step                    <- opcional, cuerpo de la cámara
+Lo que falte se dibuja con formas simples.
+"""
+import math
+import os
+import struct
+
+# ----------------------------------------------------------------------------
+# 1. PARÁMETROS
+# ----------------------------------------------------------------------------
+TABLE = {
+    "length": 1200.0,      # X  MEDIDO
+    "depth": 600.0,        # Y  MEDIDO
+    "height": 735.0,       # Z de la superficie, MEDIDO
+    "top_thick": 25.0,     # EST
+    "leg_x": [250.0, 950.0],  # EST - patas en T
+}
+
+ROBOT = {  # UFACTORY Lite 6
+    # (base_cx, base_cy) = centro de la placa base. Borde izquierdo a 310 mm (MEDIDO).
+    "base_cx": 310.0 + 130.0 / 2,          # = 375
+    "base_cy": 600.0 - 20.0 - 190.0 / 2,   # EST -> 485
+    "plate_x": 130.0, "plate_y": 190.0,    # MEDIDO
+    "plate_t": 10.0,                       # EST
+    "housing_offset": 8.0,                 # el eje J1 queda 8 mm delante del centro de la placa
+    "column_r": 55.0,
+    "d1": 243.3, "a2": 200.0, "a3": 87.0, "d4": 227.6, "d6": 61.5,   # eslabones
+    "link_r": 40.0, "joint_r": 48.0,
+    "reach": 440.0,        # manual p.27, sin herramienta
+    "reach_sw": 415.0,     # límite usado por ejecutar.py
+    "j1": 0.0, "j2": 0.0, "j3": 90.0,      # pose del robot simplificado (sin STEP)
+}
+ROBOT_STEP = {  # modelo real de UFACTORY (pose plegada); no se publica en el repo
+    "path": os.path.join("3d_robot", "Lite 6(LI10XX).STEP"),
+    "axis": (19.0, -65.0, -5.0),  # eje J1 (x, z) y base (y) en coordenadas del archivo; 'arriba' = +Y
+    "yaw": 180.0,                 # 180 = el brazo se pliega hacia el área de trabajo (-Y)
+    # Pinza Lite 6 (STEP de UFACTORY, opcional). En el STEP los dedos están por fuera (instalación
+    # invertida, 38 mm abierta); en la celda se usa la instalación normal: abre 0-16 mm.
+    "gripper": os.path.join("3d_robot", "Gripper Lite.STEP"),
+    "flange": (18.5, 89.2, -95.0),  # centro de la brida en coordenadas del archivo; la brida mira a -Y
+    "gripper_rot": 90.0,            # giro de la pinza sobre su eje
+}
+
+# ---- Área de trabajo: cinta gris, papel blanco y 4 marcas negras ----
+# Marco del área (como en el código de visión): X a lo largo de la mesa, Y del área hacia
+# el operador. Aquí todo se da en mm desde el CENTRO del área, en ejes de la mesa.
+WORKZONE = {
+    "center": (375.0, 215.0),   # EST - centro del área sobre la mesa (frente al robot)
+    "marks_dx": 232.0,          # MEDIDO - centro a centro P1 -> P2 (a lo largo de X)
+    "marks_dy": 282.0,          # MEDIDO - centro a centro P1 -> P4 (a lo largo de Y)
+    "mark": 18.0,               # MEDIDO - lado de cada marca
+    "paper": (279.0, 340.0),    # EST de la foto
+    "tape": (350.0, 345.0),     # EST - marco de cinta gris
+    "paper_t": 0.3, "tape_t": 0.5,
+}
+
+TRAY = {  # tray_target.stl: 110 x 210 x 12, 8 huecos (piso a z = 4)
+    "stl": "tray_target.stl",
+    "offset": (-7.0, 5.0),      # EST - centro de la charola respecto al centro del área
+    "rot_deg": -90.0,           # STL -> mesa: los huecos de la columna x = -27 quedan atrás
+    "pocket_z": 4.0, "paint_t": 0.6,
+    # centro de cada hueco en el marco del STL -> pieza que le toca (None = sin color, negro)
+    "pockets": {(-27, -75): None, (-27, -25): "rectangle", (-27, 25): "cross",
+                (-27, 75): "pentagon", (27, -75): "square", (27, -25): "triangle",
+                (27, 25): "star", (27, 75): "circle"},
+}
+
+# Piezas sueltas (como en la foto): nombre -> (dx, dy, giro en grados) desde el centro del área.
+# El hexágono no se usa: su hueco queda negro.
+PIECES = {
+    "rectangle": (-40.0, 85.0, 93.0),
+    "cross":     (12.0, 84.0, 4.0),
+    "pentagon":  (66.0, 82.0, 12.0),
+    "square":    (-92.0, -68.0, 3.0),
+    "triangle":  (-32.0, -68.0, 200.0),
+    "star":      (14.0, -70.0, 15.0),
+    "circle":    (62.0, -70.0, 0.0),
+}
+PIECE_GRASP_Z = 15.0   # mitad del poste 10 x 10 (z 10-20)
+
+CAMERA = {  # UGREEN 4K (CM831) mirando hacia abajo, en la punta del extensor
+    "lens_h": 630.0,        # MEDIDO - lente sobre la mesa
+    "body": (122.0, 33.0, 36.0),   # ancho x profundidad x alto (STEP)
+    "width_across_bar": True,      # MEDIDO (foto) - el ancho de la cámara va perpendicular a la barra
+    "step": "UGREEN_CM831.step",
+    "fov_diag_deg": 70.0,   # coincide con ~2.25 px/mm a 1600 x 1200 medidos en la calibración
+    "aspect": (4, 3),       # 1600 x 1200
+    "show_fov": True,
+}
+EXTENSOR = {  # parts/camera_extensor.stl (make_camera_extensor.py)
+    # Montado DE CANTO: la cabeza del tripié se inclina 90° para que la placa quede vertical
+    # y la base del extensor se atornilla contra ella. La barra queda con sus 30 mm en vertical,
+    # 8 veces más rígida a la flexión vertical que acostada (b·h³): vibra mucho menos.
+    "stl": "camera_extensor.stl",
+    "len": 165.0,           # MEDIDO - eje del tornillo del tripié -> eje del tornillo de la cámara
+    "dir_deg": 180.0,       # dirección tripié -> cámara (180 = hacia -X, hacia el área)
+    "side": -1,             # la barra va del lado -Y de la cabeza (+1 = lado +Y)
+    "plate_off": 37.0,      # eje del tripié -> cara de la placa inclinada (cabeza 25 + placa 12)
+    "w": 30.0, "t": 15.0,   # alto (vertical) y grosor de la barra
+    "cam_off": 20.0,        # cara exterior de la barra -> centro de la cámara (clip)
+    "above_lens": 45.0,     # centro de la barra sobre la lente
+}
+TRIPOD = {  # K&F Concept sobre la mesa, a la derecha del área (viendo al robot de frente)
+    "cx": 665.0, "cy": 215.0,   # EST - eje del tripié, centrado con el área en Y
+    "on_table": True,
+    # Dos patas alineadas con el borde derecho del área (paralelas a Y) y abiertas un poco más
+    # que el área; la tercera apunta hacia afuera (+X). MEDIDO en la foto, distancia EST.
+    "feet_span": 360.0,     # EST - separación entre las dos patas alineadas (papel 340, cinta 345)
+    "head_drop": 110.0,     # EST - unión de patas bajo la cabeza
+    "leg_yaw_deg": 0.0,     # 0 = la tercera pata hacia +X y las otras dos alineadas en Y
+    "leg_r": 11.0, "column_r": 10.0,
+}
+
+PSU = {"cx": 175.0 - 115.0 / 2, "cy": 600.0 - 40.0 - 220.0 / 2, "lx": 115.0, "ly": 220.0, "h": 30.0}
+ESTOP = {"x0": 10.0, "y0": 10.0, "lx": 70.0, "ly": 90.0, "h": 45.0, "button_r": 20.0, "button_h": 20.0}
+RPI = {"enabled": True, "cx": 1010.0, "cy": 120.0, "lx": 90.6, "ly": 61.4, "h": 28.9}
+LAPTOP = {"enabled": False,   # la laptop no forma parte de la celda final
+           "x0": 835.0, "y0": 320.0, "lx": 357.0, "ly": 276.0, "h": 20.0,
+          "screen_h": 240.0, "screen_t": 7.0, "open_deg": 110.0}
+
+SHOW_REACH = True
+
+# Colores (r, g, b) 0..1 y transparencia 0..100 (tomados de la foto)
+COL = {
+    "table": ((0.80, 0.55, 0.32), 0), "leg": ((0.55, 0.57, 0.60), 0),
+    "robot": ((0.95, 0.95, 0.95), 0), "robot_band": ((0.62, 0.62, 0.64), 0),
+    "gripper": ((0.22, 0.22, 0.24), 0),
+    "psu": ((0.72, 0.74, 0.77), 0), "estop": ((0.78, 0.78, 0.80), 0),
+    "button": ((0.85, 0.10, 0.10), 0), "rpi": ((0.10, 0.55, 0.25), 0),
+    "reach": ((0.95, 0.45, 0.20), 80), "fov": ((0.30, 0.75, 1.00), 85),
+    "tape": ((0.66, 0.67, 0.68), 0), "paper": ((0.97, 0.97, 0.96), 0),
+    "mark": ((0.05, 0.05, 0.05), 0), "tray": ((0.07, 0.07, 0.08), 0),
+    "tripod": ((0.12, 0.12, 0.13), 0), "extensor": ((0.10, 0.10, 0.11), 0),
+    "camera": ((0.30, 0.31, 0.34), 0), "lens": ((0.05, 0.05, 0.08), 0),
+    "laptop": ((0.15, 0.16, 0.18), 0), "screen": ((0.10, 0.25, 0.45), 0),
+    "rectangle": ((0.02, 0.50, 0.33), 0), "cross": ((0.80, 0.06, 0.10), 0),
+    "pentagon": ((0.55, 0.45, 0.88), 0), "square": ((0.90, 0.13, 0.50), 0),
+    "triangle": ((0.98, 0.72, 0.10), 0), "star": ((0.10, 0.45, 0.90), 0),
+    "circle": ((0.95, 0.30, 0.05), 0),
+}
+
+# ----------------------------------------------------------------------------
+# 2. GEOMETRÍA (Python puro, sin FreeCAD: se puede probar y renderizar fuera)
+# ----------------------------------------------------------------------------
+def _box(name, group, x, y, z, lx, ly, lz, col):
+    return {"kind": "box", "name": name, "group": group,
+            "p": (x, y, z), "size": (lx, ly, lz), "col": col}
+
+
+def _cyl(name, group, p, d, r, h, col):
+    return {"kind": "cyl", "name": name, "group": group, "p": p, "dir": d, "r": r, "h": h, "col": col}
+
+
+def _seg(name, group, a, b, r, col):
+    v = tuple(b[i] - a[i] for i in range(3))
+    h = math.sqrt(sum(c * c for c in v))
+    return _cyl(name, group, a, tuple(c / h for c in v), r, h, col)
+
+
+def _obox(name, group, centre, axes, size, col):
+    return {"kind": "obox", "name": name, "group": group, "centre": centre,
+            "axes": axes, "size": size, "col": col}
+
+
+def _poly(name, group, pts, col):
+    return {"kind": "poly", "name": name, "group": group, "pts": pts, "col": col}
+
+
+def _prism(name, group, pts, z, h, col):
+    """Polígono (x, y) extruido de z a z + h."""
+    return {"kind": "prism", "name": name, "group": group, "pts": pts, "z": z, "h": h, "col": col}
+
+
+def _mesh(name, group, path, m, col):
+    return {"kind": "mesh_mat", "name": name, "group": group, "path": path, "matrix": m, "col": col}
+
+
+def _macro_dir():
+    try:
+        return os.path.dirname(os.path.abspath(__file__))
+    except NameError:
+        return os.getcwd()
+
+
+def _path(*p):
+    return os.path.join(_macro_dir(), *p)
+
+
+def _part(name):
+    return _path("parts", name)
+
+
+# ---- matrices 4x4 como listas
+def _mm(a, b):
+    return [[sum(a[i][k] * b[k][j] for k in range(4)) for j in range(4)] for i in range(4)]
+
+
+def _chain(*ms):
+    out = ms[0]
+    for m in ms[1:]:
+        out = _mm(out, m)
+    return out
+
+
+def _T(x, y, z):
+    return [[1, 0, 0, x], [0, 1, 0, y], [0, 0, 1, z], [0, 0, 0, 1]]
+
+
+def _Rz(deg):
+    c, s = math.cos(math.radians(deg)), math.sin(math.radians(deg))
+    return [[c, -s, 0, 0], [s, c, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]]
+
+
+RX_UP = [[1, 0, 0, 0], [0, 0, -1, 0], [0, 1, 0, 0], [0, 0, 0, 1]]   # archivo +Y -> mundo +Z
+
+
+def _apply(m, p):
+    q = list(p) + [1]
+    return tuple(sum(m[i][k] * q[k] for k in range(4)) for i in range(3))
+
+
+def _add3(a, b):
+    return tuple(a[i] + b[i] for i in range(3))
+
+
+def _mul3(a, k):
+    return tuple(c * k for c in a)
+
+
+def _norm3(a):
+    n = math.sqrt(sum(c * c for c in a))
+    return tuple(c / n for c in a)
+
+
+def _cross(a, b):
+    return (a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0])
+
+
+# ---- corte de un STL binario a una altura z (para pintar el piso de los huecos)
+def stl_section(path, z):
+    """Lazos cerrados [(x, y), ...] donde el plano z corta el STL (binario)."""
+    with open(path, "rb") as f:
+        data = f.read()
+    n = struct.unpack_from("<I", data, 80)[0]
+    segs = []
+    for i in range(n):
+        v = struct.unpack_from("<9f", data, 84 + 50 * i + 12)
+        p = [(v[0], v[1], v[2]), (v[3], v[4], v[5]), (v[6], v[7], v[8])]
+        cut = []
+        for a, b in ((p[0], p[1]), (p[1], p[2]), (p[2], p[0])):
+            if (a[2] - z) * (b[2] - z) < 0:
+                t = (z - a[2]) / (b[2] - a[2])
+                cut.append((a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])))
+        if len(cut) == 2:
+            segs.append(cut)
+    key = lambda q: (round(q[0], 3), round(q[1], 3))
+    adj = {}
+    for a, b in segs:
+        adj.setdefault(key(a), []).append(key(b))
+        adj.setdefault(key(b), []).append(key(a))
+    seen, loops = set(), []
+    for start in adj:
+        if start in seen:
+            continue
+        loop, prev, cur = [start], None, start
+        seen.add(start)
+        while True:
+            nxt = [q for q in adj[cur] if q != prev and q not in seen]
+            if not nxt:
+                break
+            prev, cur = cur, nxt[0]
+            seen.add(cur)
+            loop.append(cur)
+        if len(loop) > 2:
+            clean = [loop[0]]
+            for q in loop[1:]:
+                if math.hypot(q[0] - clean[-1][0], q[1] - clean[-1][1]) > 0.05:
+                    clean.append(q)
+            loops.append(clean)
+    return loops
+
+
+# ---- poses calculadas
+def robot_axis():
+    R = ROBOT
+    yaw = math.radians(ROBOT_STEP["yaw"])
+    off = R["housing_offset"]
+    # el eje J1 queda `off` mm delante del centro de la placa, en la dirección hacia donde se pliega el brazo
+    return R["base_cx"] - off * math.sin(yaw), R["base_cy"] + off * math.cos(yaw)
+
+
+def zone_to_table(dx, dy):
+    c = WORKZONE["center"]
+    return c[0] + dx, c[1] + dy
+
+
+def tray_matrix(top):
+    ox, oy = TRAY["offset"]
+    cx, cy = zone_to_table(ox, oy)
+    return _chain(_T(cx, cy, top), _Rz(TRAY["rot_deg"]))
+
+
+def tripod_axis():
+    return TRIPOD["cx"], TRIPOD["cy"]
+
+
+def extensor_frame():
+    """(u, n, origen): u = a lo largo de la barra, n = normal hacia afuera de la placa."""
+    X = EXTENSOR
+    a = math.radians(X["dir_deg"])
+    u = (math.cos(a), math.sin(a), 0.0)
+    perp = (-u[1], u[0], 0.0)
+    if perp[1] < -1e-9 or (abs(perp[1]) < 1e-9 and perp[0] < 0):
+        perp = _mul3(perp, -1.0)                    # perp apunta a +Y (o +X si la barra va en Y)
+    n = _mul3(perp, X["side"])                      # side = -1 -> lado -Y (hacia el operador)
+    cx, cy = tripod_axis()
+    z = TABLE["height"] + CAMERA["lens_h"] + X["above_lens"]
+    o = _add3((cx, cy, z), _mul3(n, X["plate_off"]))
+    return u, n, o
+
+
+def camera_lens():
+    X = EXTENSOR
+    u, n, o = extensor_frame()
+    p = _add3(o, _add3(_mul3(u, X["len"]), _mul3(n, X["t"] + X["cam_off"])))
+    return p[0], p[1]
+
+
+# ---- piezas de la escena
+def build_items():
+    T, R = TABLE, ROBOT
+    top = T["height"]
+    it = []
+    it.append(_box("TableTop", "Table", 0, 0, top - T["top_thick"],
+                   T["length"], T["depth"], T["top_thick"], "table"))
+    for i, lx in enumerate(T["leg_x"]):
+        it.append(_box(f"LegFoot{i}", "Table", lx - 30, 20, 0, 60, T["depth"] - 40, 40, "leg"))
+        it.append(_box(f"LegColumn{i}", "Table", lx - 30, T["depth"] / 2 - 30, 40,
+                       60, 60, top - T["top_thick"] - 40, "leg"))
+    it.extend(_robot(top))
+    it.extend(_workzone(top))
+    it.extend(_electronics(top))
+    it.extend(_tripod_and_camera(top))
+    report_checks(top)
+    return it
+
+
+def _robot(top):
+    R, it = ROBOT, []
+    ax, ay = robot_axis()
+    it.append(_box("BasePlate", "Robot", R["base_cx"] - R["plate_x"] / 2, R["base_cy"] - R["plate_y"] / 2,
+                   top, R["plate_x"], R["plate_y"], R["plate_t"], "robot_band"))
+    step = _path(ROBOT_STEP["path"])
+    if os.path.isfile(step):
+        a = ROBOT_STEP["axis"]
+        m = _chain(_T(ax, ay, top + R["plate_t"]), _Rz(ROBOT_STEP["yaw"]), RX_UP, _T(-a[0], -a[1], -a[2]))
+        it.append({"kind": "step_mat", "name": "Lite6", "group": "Robot", "path": step,
+                   "matrix": m, "col": "robot"})
+        grip = _path(ROBOT_STEP["gripper"])
+        if os.path.isfile(grip):
+            f = ROBOT_STEP["flange"]
+            # pinza: +Z (hacia los dedos) -> -Y del archivo del robot; origen -> centro de la brida
+            G = [[1, 0, 0, f[0]], [0, 0, -1, f[1]], [0, 1, 0, f[2]], [0, 0, 0, 1]]
+            mg = _chain(m, G, _Rz(ROBOT_STEP["gripper_rot"]))
+            it.append({"kind": "step_mat", "name": "Lite6_Gripper", "group": "Robot", "path": grip,
+                       "matrix": mg, "col": "gripper"})
+    else:
+        print("No se encontró %s - robot simplificado" % ROBOT_STEP["path"])
+        it.extend(_schematic_robot(top, ax, ay))
+    if SHOW_REACH:
+        it.append(_cyl("Reach440", "Robot", (ax, ay, top), (0, 0, 1), R["reach"], 1.0, "reach"))
+    return it
+
+
+def _schematic_robot(top, cx, cy):
+    R, it = ROBOT, []
+    j1, j2, j3 = (math.radians(R[k]) for k in ("j1", "j2", "j3"))
+    ux, uy = math.sin(j1), -math.cos(j1)
+    fore = math.hypot(R["a3"], R["d4"])
+    z0 = top + R["plate_t"]
+    w = lambda r, z: (cx + r * ux, cy + r * uy, z0 + z)
+    s = (0.0, R["d1"])
+    e = (s[0] + R["a2"] * math.sin(j2), s[1] + R["a2"] * math.cos(j2))
+    wr = (e[0] + fore * math.sin(j3), e[1] + fore * math.cos(j3))
+    fl = (wr[0], wr[1] - R["d6"])
+    P = {"shoulder": w(*s), "elbow": w(*e), "wrist": w(*wr), "flange": w(*fl)}
+    it.append(_cyl("BaseColumn", "Robot", (cx, cy, z0), (0, 0, 1), R["column_r"], R["d1"], "robot"))
+    ax = (math.cos(j1), math.sin(j1), 0.0)
+    for n in ("shoulder", "elbow", "wrist"):
+        p = P[n]
+        it.append(_cyl(f"Joint_{n}", "Robot", (p[0] - ax[0] * R["joint_r"], p[1] - ax[1] * R["joint_r"], p[2]),
+                       ax, R["joint_r"], 2 * R["joint_r"], "robot_band"))
+    it.append(_seg("UpperArm", "Robot", P["shoulder"], P["elbow"], R["link_r"], "robot"))
+    it.append(_seg("Forearm", "Robot", P["elbow"], P["wrist"], R["link_r"], "robot"))
+    it.append(_seg("Wrist", "Robot", P["wrist"], P["flange"], R["link_r"] * 0.8, "robot_band"))
+    return it
+
+
+def _workzone(top):
+    W, it, g = WORKZONE, [], "WorkZone"
+    cx, cy = W["center"]
+    tw, th = W["tape"]
+    pw, ph = W["paper"]
+    it.append(_box("Tape", g, cx - tw / 2, cy - th / 2, top, tw, th, W["tape_t"], "tape"))
+    z = top + W["tape_t"]
+    it.append(_box("Paper", g, cx - pw / 2, cy - ph / 2, z, pw, ph, W["paper_t"], "paper"))
+    z += W["paper_t"]
+    m, hx, hy = W["mark"], W["marks_dx"] / 2, W["marks_dy"] / 2
+    for i, (sx, sy) in enumerate(((-1, 1), (1, 1), (1, -1), (-1, -1))):   # P1..P4 en el orden de la visión
+        it.append(_box(f"Mark_P{i + 1}", g, cx + sx * hx - m / 2, cy + sy * hy - m / 2, z, m, m, 0.2, "mark"))
+
+    # charola + piso pintado de cada hueco
+    tm = tray_matrix(z)
+    tray = _part(TRAY["stl"])
+    if not os.path.isfile(tray):
+        print("Falta %s" % tray)
+        return it
+    it.append(_mesh("Tray", g, tray, tm, "tray"))
+    for loop in stl_section(tray, TRAY["pocket_z"] + 0.5):
+        xs, ys = [q[0] for q in loop], [q[1] for q in loop]
+        if max(xs) - min(xs) > 60:          # contorno exterior de la charola
+            continue
+        c = (sum(xs) / len(xs), sum(ys) / len(ys))
+        k = min(TRAY["pockets"], key=lambda p: math.hypot(p[0] - c[0], p[1] - c[1]))
+        name = TRAY["pockets"][k]
+        if name is None:
+            continue
+        pts = [_apply(tm, (q[0], q[1], 0.0))[:2] for q in loop]
+        it.append(_prism("Pocket_" + name, g, pts, z + TRAY["pocket_z"] + 0.02, TRAY["paint_t"], name))
+
+    # piezas sueltas
+    for name, (dx, dy, rot) in PIECES.items():
+        path = _part("piece_%s.stl" % name)
+        if not os.path.isfile(path):
+            print("Falta %s" % path)
+            continue
+        px, py = zone_to_table(dx, dy)
+        it.append(_mesh("Piece_" + name, g, path, _chain(_T(px, py, z), _Rz(rot)), name))
+    return it
+
+
+def _electronics(top):
+    it, g = [], "Electronics"
+    P = PSU
+    it.append(_box("PowerSupply", g, P["cx"] - P["lx"] / 2, P["cy"] - P["ly"] / 2, top, P["lx"], P["ly"], P["h"], "psu"))
+    E = ESTOP
+    it.append(_box("EStopBox", g, E["x0"], E["y0"], top, E["lx"], E["ly"], E["h"], "estop"))
+    it.append(_cyl("EStopButton", g, (E["x0"] + E["lx"] / 2, E["y0"] + E["ly"] / 2, top + E["h"]), (0, 0, 1),
+                   E["button_r"], E["button_h"], "button"))
+    if RPI["enabled"]:
+        it.append(_box("RaspberryPi4B", g, RPI["cx"] - RPI["lx"] / 2, RPI["cy"] - RPI["ly"] / 2, top,
+                       RPI["lx"], RPI["ly"], RPI["h"], "rpi"))
+    L = LAPTOP
+    if L["enabled"]:
+        it.append(_box("Laptop_base", g, L["x0"], L["y0"], top, L["lx"], L["ly"], L["h"], "laptop"))
+        lean = math.radians(L["open_deg"] - 90.0)
+        v = (0.0, math.sin(lean), math.cos(lean))
+        wv = _cross((1.0, 0.0, 0.0), v)
+        hinge = (L["x0"] + L["lx"] / 2, L["y0"] + L["ly"] - 6.0, top + L["h"])
+        c = _add3(hinge, _add3(_mul3(v, L["screen_h"] / 2), _mul3(wv, -L["screen_t"] / 2)))
+        it.append(_obox("Laptop_screen", g, c, ((1.0, 0.0, 0.0), v, wv), (L["lx"], L["screen_h"], L["screen_t"]), "screen"))
+    return it
+
+
+def _tripod_and_camera(top):
+    Tp, C, X = TRIPOD, CAMERA, EXTENSOR
+    it, g = [], "Camera"
+    z0 = top if Tp["on_table"] else 0.0
+    lx, ly = camera_lens()
+    lens_z = top + C["lens_h"]
+    u, n, o = extensor_frame()
+    cx, cy = tripod_axis()
+    bar_z = o[2]
+    head_top = bar_z + X["w"] / 2 + 10.0
+    hub_z = head_top - 60.0 - Tp["head_drop"]
+    foot_r = Tp["feet_span"] / (2 * math.sin(math.radians(60.0)))
+    spread = math.atan2(foot_r, hub_z - z0)
+    brace_z = z0 + (hub_z - z0) * 0.25
+    feet = []
+    for i in range(3):
+        a = math.radians(Tp["leg_yaw_deg"] + 120.0 * i)
+        hub = (cx, cy, hub_z)
+        foot = (cx + foot_r * math.cos(a), cy + foot_r * math.sin(a), z0)
+        feet.append(foot)
+        mid = _add3(hub, _mul3(_add3(foot, _mul3(hub, -1)), 0.55))
+        it.append(_seg(f"Leg{i}_upper", g, hub, mid, Tp["leg_r"], "tripod"))
+        it.append(_seg(f"Leg{i}_lower", g, mid, foot, Tp["leg_r"] * 0.75, "tripod"))
+        rb = (hub_z - brace_z) * math.tan(spread)
+        it.append(_seg(f"Brace{i}", g, (cx, cy, brace_z),
+                       (cx + rb * math.cos(a), cy + rb * math.sin(a), brace_z), 4.0, "tripod"))
+    TRIPOD_FEET[:] = feet
+    it.append(_cyl("CentreColumn", g, (cx, cy, brace_z), (0, 0, 1), Tp["column_r"], head_top - 60.0 - brace_z, "tripod"))
+    it.append(_cyl("PanHead", g, (cx, cy, head_top - 60.0), (0, 0, 1), 25.0, 60.0, "tripod"))
+    # placa de liberación rápida, inclinada 90° (vertical), del lado de la barra
+    pc = _add3((cx, cy, bar_z), _mul3(n, X["plate_off"] - 6.0))
+    it.append(_obox("QuickPlate_tilted", g, pc, (u, n, (0, 0, 1)), (60.0, 12.0, 45.0), "tripod"))
+
+    # extensor de canto: X local -> u, Y local (30 mm) -> vertical, Z local (grosor) -> n
+    m_ext = [[u[0], 0.0, n[0], o[0]], [u[1], 0.0, n[1], o[1]], [0.0, -1.0, 0.0, o[2]], [0, 0, 0, 1]]
+    ext = _part(X["stl"])
+    if os.path.isfile(ext):
+        it.append(_mesh("CameraExtensor", g, ext, m_ext, "extensor"))
+    else:
+        print("Falta %s - barra simple" % ext)
+        c = _add3(o, _add3(_mul3(u, X["len"] / 2), _mul3(n, X["t"] / 2)))
+        it.append(_obox("CameraExtensor", g, c, (u, n, (0, 0, 1)), (X["len"] + 40, X["t"], X["w"]), "extensor"))
+    # tornillo horizontal + clip de la webcam en la punta
+    tip = _add3(o, _add3(_mul3(u, X["len"]), _mul3(n, X["t"])))
+    it.append(_cyl("CameraClip", g, tip, n, 9.0, X["cam_off"], "camera"))
+    cam_c = (lx, ly, lens_z + 3.0 + C["body"][1] / 2)
+    it.append(_seg("CameraHinge", g, _add3(tip, _mul3(n, X["cam_off"])), _add3(cam_c, (0, 0, C["body"][1] / 2)), 7.0, "camera"))
+    it.extend(_camera_items(cam_c, top, g))
+    return it
+
+
+def _camera_items(cam_c, top, g):
+    """Cámara mirando hacia abajo; su ancho va a lo largo del extensor."""
+    C = CAMERA
+    it = []
+    bw, bd, bh = C["body"]
+    look = (0.0, 0.0, -1.0)
+    u, n, _ = extensor_frame()
+    w = _mul3(n, -1.0) if CAMERA["width_across_bar"] else u   # ancho del cuerpo (y de la imagen, 1600 px)
+    up = _cross(w, look)
+    step = _path(C["step"])
+    if os.path.isfile(step):
+        R = [[-w[i], -look[i], up[i]] for i in range(3)]   # STEP: X ancho, mira hacia -Y, Z arriba
+        m = [[R[0][0], R[0][1], R[0][2], cam_c[0]], [R[1][0], R[1][1], R[1][2], cam_c[1]],
+             [R[2][0], R[2][1], R[2][2], cam_c[2]], [0, 0, 0, 1]]
+        m = _mm(m, _T(0.0, 0.0, -bh / 2))
+        it.append({"kind": "step_mat", "name": "Webcam_CM831", "group": g, "path": step, "matrix": m, "col": "camera"})
+    else:
+        it.append(_obox("Webcam", g, cam_c, (w, look, up), (bw, bd, bh), "camera"))
+        it.append(_cyl("Lens", g, _add3(cam_c, _mul3(look, bd / 2)), look, 10.0, 3.0, "lens"))
+    lens0 = _add3(cam_c, _mul3(look, bd / 2 + 3.0))
+    CAMERA_POS[:] = [lens0]
+    if C["show_fov"]:
+        ax_, ay_ = C["aspect"]
+        diag = math.hypot(ax_, ay_)
+        t = math.tan(math.radians(C["fov_diag_deg"]) / 2)
+        th, tv = t * ax_ / diag, t * ay_ / diag
+        corners = []
+        for sx, sy in ((-1, -1), (1, -1), (1, 1), (-1, 1)):
+            r = _add3(look, _add3(_mul3(w, sx * th), _mul3(up, sy * tv)))
+            k = (top + 1.5 - lens0[2]) / r[2]
+            corners.append(_add3(lens0, _mul3(r, k)))
+        LAST_FOV[:] = corners
+        it.append(_poly("FOV_Footprint", g, corners, "fov"))
+        for i in range(4):
+            it.append(_poly(f"FOV_Side{i}", g, [lens0, corners[i], corners[(i + 1) % 4]], "fov"))
+    return it
+
+
+# ----------------------------------------------------------------------------
+# 2b. VERIFICACIONES (salen en el Report view)
+# ----------------------------------------------------------------------------
+LAST_FOV, CAMERA_POS, TRIPOD_FEET = [], [], []
+
+
+def _inside(poly, p):
+    s = None
+    for i in range(len(poly)):
+        a, b = poly[i], poly[(i + 1) % len(poly)]
+        c = (b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0])
+        if abs(c) < 1e-9:
+            continue
+        if s is None:
+            s = c > 0
+        elif s != (c > 0):
+            return False
+    return True
+
+
+def report_checks(top):
+    R = ROBOT
+    ax, ay = robot_axis()
+    lim = R["reach_sw"]
+    print("--- Alcance (radio horizontal desde J1; límite de ejecutar.py %.0f mm) ---" % lim)
+    tm = tray_matrix(0.0)
+    pts = [("pieza " + n, zone_to_table(dx, dy)) for n, (dx, dy, _) in PIECES.items()]
+    pts += [("hueco " + n, _apply(tm, (k[0], k[1], 0))[:2]) for k, n in TRAY["pockets"].items() if n]
+    worst = max(math.hypot(p[0] - ax, p[1] - ay) for _, p in pts)
+    for name, p in pts:
+        r = math.hypot(p[0] - ax, p[1] - ay)
+        flag = "  <-- FUERA" if r > lim else ("  <-- cerca del límite" if r > 0.9 * lim else "")
+        print("  %-16s r = %5.0f mm%s" % (name, r, flag))
+    print("  peor caso %.0f mm (%.0f %% del límite)" % (worst, 100 * worst / lim))
+    cx, cy = WORKZONE["center"]
+    hx, hy = WORKZONE["marks_dx"] / 2 + 9, WORKZONE["marks_dy"] / 2 + 9
+    if LAST_FOV:
+        fov = [(q[0], q[1]) for q in LAST_FOV]
+        out = [(sx, sy) for sx in (-1, 1) for sy in (-1, 1) if not _inside(fov, (cx + sx * hx, cy + sy * hy))]
+        xs, ys = [q[0] for q in fov], [q[1] for q in fov]
+        print("--- Cámara: lente a %.0f mm sobre la mesa; vista %.0f x %.0f mm; %s"
+              % (CAMERA_POS[0][2] - top, max(xs) - min(xs), max(ys) - min(ys),
+                 "las 4 marcas en vista" if not out else "marcas FUERA de vista: %s" % out))
+    tx, ty = tripod_axis()
+    lx, ly = camera_lens()
+    print("--- Lente en (%.0f, %.0f): %.0f mm del centro del área" % (lx, ly, math.hypot(lx - cx, ly - cy)))
+    pw, ph = WORKZONE["paper"]
+    print("--- Tripié en (%.0f, %.0f), a %.0f mm del eje del robot; %s" % (
+        tx, ty, math.hypot(tx - ax, ty - ay),
+        "fuera del papel" if abs(tx - cx) > pw / 2 or abs(ty - cy) > ph / 2 else "SOBRE el papel"))
+    if len(TRIPOD_FEET) == 3:
+        f1, f2 = TRIPOD_FEET[1], TRIPOD_FEET[2]
+        print("    patas alineadas: %.0f mm entre ellas, a %.0f mm del borde derecho de la cinta"
+              % (math.hypot(f1[0] - f2[0], f1[1] - f2[1]), min(f1[0], f2[0]) - (cx + WORKZONE["tape"][0] / 2)))
+    px0, py0 = R["base_cx"] - R["plate_x"] / 2, R["base_cy"] - R["plate_y"] / 2
+    for i, f in enumerate(TRIPOD_FEET):
+        on_plate = px0 - 15 <= f[0] <= px0 + R["plate_x"] + 15 and py0 - 15 <= f[1] <= py0 + R["plate_y"] + 15
+        in_zone = abs(f[0] - cx) < hx and abs(f[1] - cy) < hy
+        off = not (0 <= f[0] <= TABLE["length"] and 0 <= f[1] <= TABLE["depth"])
+        note = "  <-- choca con la placa del robot" if on_plate else ("  <-- dentro del área" if in_zone else (
+            "  <-- fuera de la mesa" if off and TRIPOD["on_table"] else ""))
+        print("    pata %d en (%.0f, %.0f)%s" % (i, f[0], f[1], note))
+
+
+# ----------------------------------------------------------------------------
+# 3. CONSTRUCCIÓN EN FREECAD
+# ----------------------------------------------------------------------------
+try:
+    import FreeCAD as App
+    import Part
+    HAVE_FC = True
+except ImportError:
+    HAVE_FC = False
+
+
+def build_in_freecad():
+    V = App.Vector
+    doc = App.ActiveDocument or App.newDocument("Workcell_Lite6")
+    for o in list(doc.Objects):
+        doc.removeObject(o.Name)
+    groups = {}
+
+    def _add(obj, item):
+        g = item["group"]
+        if g not in groups:
+            groups[g] = doc.addObject("App::DocumentObjectGroup", g)
+        groups[g].addObject(obj)
+        if App.GuiUp:
+            rgb, tr = COL[item["col"]]
+            obj.ViewObject.ShapeColor = rgb
+            obj.ViewObject.Transparency = tr
+
+    mat = lambda m: App.Matrix(*[c for row in m for c in row])
+    for item in build_items():
+        k = item["kind"]
+        if k == "step_mat":
+            obj = doc.addObject("Part::Feature", item["name"])
+            obj.Shape = Part.read(item["path"])
+            obj.Placement = App.Placement(mat(item["matrix"]))
+            _add(obj, item)
+            continue
+        if k == "mesh_mat":
+            import Mesh
+            m = Mesh.Mesh(item["path"])
+            m.transform(mat(item["matrix"]))
+            obj = doc.addObject("Mesh::Feature", item["name"])
+            obj.Mesh = m
+            _add(obj, item)
+            continue
+        placement = None
+        if k == "box":
+            shp = Part.makeBox(*item["size"], V(*item["p"]))
+        elif k == "obox":
+            a, b, c = item["size"]
+            shp = Part.makeBox(a, b, c, V(-a / 2, -b / 2, -c / 2))
+            (u, v, w), o = item["axes"], item["centre"]
+            placement = App.Placement(App.Matrix(u[0], v[0], w[0], o[0], u[1], v[1], w[1], o[1],
+                                                 u[2], v[2], w[2], o[2], 0, 0, 0, 1))
+        elif k == "poly":
+            pts = [V(*p) for p in item["pts"]]
+            shp = Part.Face(Part.makePolygon(pts + [pts[0]]))
+        elif k == "prism":
+            pts = [V(p[0], p[1], item["z"]) for p in item["pts"]]
+            shp = Part.Face(Part.makePolygon(pts + [pts[0]])).extrude(V(0, 0, item["h"]))
+        else:
+            shp = Part.makeCylinder(item["r"], item["h"], V(*item["p"]), V(*item["dir"]))
+        obj = doc.addObject("Part::Feature", item["name"])
+        obj.Shape = shp
+        if placement is not None:
+            obj.Placement = placement
+        _add(obj, item)
+    doc.recompute()
+    if App.GuiUp:
+        import FreeCADGui as Gui
+        Gui.activeDocument().activeView().viewIsometric()
+        Gui.SendMsgToActiveView("ViewFit")
+    App.Console.PrintMessage("Celda construida: %d objetos\n" % len(doc.Objects))
+
+
+if HAVE_FC:
+    build_in_freecad()
