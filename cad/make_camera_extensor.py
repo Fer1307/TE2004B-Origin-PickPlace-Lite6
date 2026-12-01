@@ -1,4 +1,20 @@
-"""Extensor lateral para la cámara (CadQuery) - Team Origin, TE2004B.
+"""make_camera_extensor.py
+
+Reto: Pick and place usando visión computacional, Raspberry Pi y MATLAB
+TE2004B Diseño de sistemas embebidos avanzados - Grupo 501
+Tecnológico de Monterrey, Campus Puebla - Noviembre 2026
+
+Equipo Origin
+  Luis Fernando Salazar Hernández   A01738527
+  Magdaleno Pérez Olmos             A01739632
+  Fatima Valeria Huerta Cabrera     A01739997
+
+Profesores
+  Dr. César Torres Huitzil    Módulo 1: Análisis y diseño de algoritmos
+  Dr. David Antonio Torres    Módulo 2: Procesamiento digital de señales
+  Dr. Emmanuel Torres Ríos    Módulo 3: Arquitecturas de memoria compartida
+
+Extensor lateral para la cámara (CadQuery).
 
 Barra que saca la cámara 165 mm hacia un lado del tripié, para que quede sobre el área
 de trabajo mirando hacia abajo mientras el tripié se queda afuera del área blanca.

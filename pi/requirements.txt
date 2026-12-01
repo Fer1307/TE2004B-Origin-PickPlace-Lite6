@@ -1,0 +1,2 @@
+# Python 3.10 (instalado con uv en la Pi). Versión probada con el Lite 6 (firmware v1.12.7).
+xarm-python-sdk==1.18.11

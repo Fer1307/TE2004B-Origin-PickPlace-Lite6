@@ -1,0 +1,5 @@
+# calib_robot.txt - matriz afin mesa -> robot
+-1.018477555 0.04315402781 391.265707   # A fila
+0.03507206848 1.020088956 -131.134857   # A fila
+0 0 1   # A fila
+9 9   # offsetX offsetY [mm]

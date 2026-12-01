@@ -1,7 +1,27 @@
 # -*- coding: utf-8 -*-
-"""
-Celda pick & place - UFACTORY Lite 6 (Team Origin, TE2004B, Tec de Monterrey Puebla)
-Macro de FreeCAD 1.x. Correr: Macro > Macros... > elegir este archivo > Ejecutar.
+"""workcell_lite6.FCMacro
+
+Reto: Pick and place usando visión computacional, Raspberry Pi y MATLAB
+TE2004B Diseño de sistemas embebidos avanzados - Grupo 501
+Tecnológico de Monterrey, Campus Puebla - Noviembre 2026
+
+Equipo Origin
+  Luis Fernando Salazar Hernández   A01738527
+  Magdaleno Pérez Olmos             A01739632
+  Fatima Valeria Huerta Cabrera     A01739997
+
+Profesores
+  Dr. César Torres Huitzil    Módulo 1: Análisis y diseño de algoritmos
+  Dr. David Antonio Torres    Módulo 2: Procesamiento digital de señales
+  Dr. Emmanuel Torres Ríos    Módulo 3: Arquitecturas de memoria compartida
+
+Modelo paramétrico de la celda en FreeCAD 1.x: mesa, Lite 6 con su pinza, área
+de trabajo (cinta, papel y 4 marcas), charola con los huecos pintados, las 7
+piezas, tripié con el extensor de canto y la cámara, campo de visión, fuente,
+paro de emergencia y Raspberry Pi. Al construir imprime en el Report view el
+alcance a cada pieza y hueco, la vista de la cámara y la posición del tripié.
+Correr: Macro > Macros... > elegir este archivo > Ejecutar.
+
 
 Unidades: mm. Origen (0,0,0) = piso, bajo la esquina DELANTERA IZQUIERDA de la mesa.
   +X = a lo largo del borde de 1200 mm (izquierda -> derecha, visto por el operador)

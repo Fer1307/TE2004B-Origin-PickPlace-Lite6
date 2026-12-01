@@ -1,0 +1,524 @@
+\documentclass[10pt,a4paper]{article}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage[spanish]{babel}
+\usepackage[margin=2cm]{geometry}
+\usepackage{amsmath,amssymb}
+\usepackage{algorithm}
+\usepackage{algpseudocode}
+\floatname{algorithm}{Algoritmo}
+\algrenewcommand\algorithmicrequire{\textbf{Entrada:}}
+\algrenewcommand\algorithmicensure{\textbf{Salida:}}
+\usepackage{float}
+\usepackage{booktabs}
+\usepackage{hyperref}
+\algrenewcommand\algorithmicif{\textbf{si}}
+\algrenewcommand\algorithmicthen{\textbf{entonces}}
+\algrenewcommand\algorithmicelse{\textbf{si no}}
+\algrenewcommand\algorithmicfor{\textbf{para}}
+\algrenewcommand\algorithmicdo{\textbf{hacer}}
+\algrenewcommand\algorithmicwhile{\textbf{mientras}}
+\algrenewcommand\algorithmicend{\textbf{fin}}
+\algrenewcommand\algorithmicreturn{\textbf{devolver}}
+\begin{document}
+\title{Diseño y análisis de algoritmos\\Sistema robótico Pick and Place}
+\author{}
+\date{}
+
+\subsection{Códigos de salida del sistema}
+
+El sistema utiliza códigos de salida para indicar el
+resultado de la ejecución y facilitar la identificación
+de errores durante las diferentes etapas del proceso.
+
+\begin{table}[H]
+\centering
+\caption{Códigos de salida del sistema}
+\begin{tabular}{c p{10cm}}
+\hline
+\textbf{Código} & \textbf{Descripción} \\
+\hline
+
+0 & Ejecución exitosa del sistema. \\
+
+1 & Error durante el procesamiento de visión artificial
+o la planificación de movimientos. \\
+
+2 & Archivos de calibración o parámetros faltantes
+o incompletos. \\
+
+3 & Error de comunicación o ejecución de movimientos
+del robot. \\
+
+4 & Detección de uno o más huecos vacíos durante
+la verificación visual final. \\
+
+\hline
+\end{tabular}
+\label{tab:codigos_salida}
+\end{table}
+
+Estos códigos permiten finalizar la ejecución cuando
+se presenta un error, identificar la etapa en la que
+ocurrió el problema y evitar la continuación del proceso
+bajo condiciones no válidas.
+\clearpage
+\section*{Flujo general}
+\begin{algorithm}[H]
+\caption{Flujo general del sistema}
+\begin{algorithmic}[1]
+\Require Calibraciones guardadas, parámetros y modo de operación
+\Ensure Plan y estado final del sistema
+\State Cargar homografía, ROI, transformación afín y parámetros
+\If{faltan datos de calibración o parámetros}
+    \State \Return código 2
+\EndIf
+\If{movimiento habilitado}
+    \State Ejecutar HOME y abrir pinza; detener si falla
+\EndIf
+\State Capturar imagen y detectar piezas y huecos
+\State Estimar orientación de siluetas y postes de agarre
+\State Corregir paralaje de piezas y huecos
+\State Ajustar pose de charola mediante Kabsch y predecir destinos
+\State Transformar posiciones y orientaciones al marco del robot
+\State Descartar poses fuera de alcance
+\If{no hay piezas válidas, huecos o una charola válida}
+    \State \Return código 1
+\EndIf
+\State Optimizar orden mediante ramificación y poda
+\If{no existe orden factible}
+    \State \Return código 1
+\EndIf
+\State Generar archivo de movimientos y mostrar diagnósticos
+\If{movimiento habilitado}
+    \State Validar y ejecutar archivo mediante Python
+    \If{ejecución fallida}
+        \State \Return código 3
+    \EndIf
+    \State Verificar visualmente la colocación y devolver su estado
+\EndIf
+\State \Return código 0
+\end{algorithmic}
+\end{algorithm}
+
+
+\clearpage
+\section{Calibración de la cámara}
+\begin{algorithm}[H]
+\caption{Calibración de la cámara}
+\begin{algorithmic}[1]
+\Require Cámara, dimensiones y posiciones físicas de las cuatro marcas
+\Ensure Homografía $H$, región de interés $ROI$
+\State Abrir la cámara y fijar exposición y balance de blancos
+\State Capturar una imagen después de estabilizar la cámara
+\State Convertir la imagen a escala de grises
+\State Obtener el percentil 95 de intensidad, $b$
+\State Identificar componentes oscuros con intensidad menor que $0.45b$
+\State Inicializar el conjunto de marcas candidatas
+\For{cada componente oscuro}
+    \If{cumple los criterios de área, forma y entorno claro}
+        \State Registrar su centro y su rectángulo delimitador
+    \EndIf
+\EndFor
+\For{cada combinación de cuatro candidatas}
+    \State Ordenar los centros por esquina y descartar esquinas repetidas
+    \State Evaluar la diferencia relativa entre las escalas X e Y
+    \State Conservar la combinación con menor diferencia
+\EndFor
+\If{no existe una combinación válida}
+    \State \Return error de calibración
+\EndIf
+\If{la diferencia de escalas supera el $3\%$}
+    \State Emitir una advertencia
+\EndIf
+\State Construir y resolver el sistema proyectivo de ocho ecuaciones
+\State Obtener $H$ y delimitar el $ROI$ con un margen de 25 píxeles
+\State Guardar la calibración y visualizar las marcas
+\State \Return $H,ROI$
+\end{algorithmic}
+\end{algorithm}
+\paragraph{Complejidad.} Con $N$ píxeles, $m$ candidatas y $B_i$ el área de cada caja examinada, una cota es $O(N+\sum_i B_i+m^4)$. Si las cajas tienen solapamiento limitado, se simplifica a $O(N+m^4)$. Memoria: $O(N+m)$.
+
+
+\clearpage
+\section{Calibración del robot}
+\begin{algorithm}[H]
+\caption{Calibración del robot}
+\begin{algorithmic}[1]
+\Require Puntos físicos $P$, puntos medidos del robot $Q$, desplazamiento $o$
+\Ensure Matriz afín $A$ y errores de calibración
+\State Definir cuatro puntos de referencia del área de trabajo
+\State Registrar las coordenadas correspondientes del robot
+\For{cada punto de referencia $P_i$}
+    \State $M_i\gets P_i-o$
+\EndFor
+\State Estimar $A$ por mínimos cuadrados entre $M$ y $Q$
+\For{cada punto de calibración}
+    \State Transformar $M_i$ al marco del robot
+    \State Calcular la distancia entre la posición estimada y la medida
+\EndFor
+\State Calcular el error promedio del ajuste
+\For{cada punto de prueba independiente}
+    \State Restar el desplazamiento $o$ y aplicar $A$
+    \State Calcular el error respecto a la medición del robot
+\EndFor
+\State Guardar $A$ y $o$ junto con los datos de calibración
+\State \Return $A,o$ y errores
+\end{algorithmic}
+\end{algorithm}
+\paragraph{Complejidad.} Con $p$ puntos de ajuste y $q$ de validación: tiempo y almacenamiento $O(p+q)$, pues el número de coeficientes afines es fijo.
+
+
+\clearpage
+\section{Detección y clasificación}
+\begin{algorithm}[H]
+\caption{Detección y clasificación de piezas y huecos}
+\begin{algorithmic}[1]
+\Require Imagen $I$, homografía $H$, ROI, umbrales HSV y modelos de área
+\Ensure Piezas $P$, huecos observados $D$ y pose preliminar de charola
+\State Recortar $I$ y ajustar la homografía al origen del recorte
+\State Calcular el percentil 95 de intensidad $r$ y el factor $215/\max(r,1)$
+\For{cada píxel del recorte}
+    \State Convertir a HSV, normalizar brillo y asignar clase de color
+\EndFor
+\State Segmentar regiones oscuras con umbral $0.45r$
+\State Seleccionar la región más próxima al área nominal de la charola
+\If{no existe una región dentro de la tolerancia}
+    \State \Return error de visión
+\EndIf
+\State Rellenar la máscara y estimar centro y eje principal por momentos
+\State Etiquetar por grupo de color mediante Union-Find (Algoritmo \ref{alg:union})
+\For{cada componente dentro del área de trabajo}
+    \State Calcular centroide, área física, color mayoritario, solidez y proporción
+    \If{la clase es roja o naranja}
+        \State Reclasificar como cruz si solidez $<0.85$; si no, como círculo
+    \EndIf
+    \State Proyectar el centroide en los ejes locales de la charola
+    \If{$|u|\leq100$ mm y $|v|\leq50$ mm}
+        \State Conservar el mejor hueco de su clase dentro de la tolerancia de área
+    \Else
+        \If{cumple criterios de área y geometría}
+            \State Conservar la mejor pieza de su clase según error de área
+        \EndIf
+    \EndIf
+\EndFor
+\State \Return $P,D$ y pose preliminar
+\end{algorithmic}
+\end{algorithm}
+
+\paragraph{Complejidad.} La clasificación HSV es $O(N)$ para siete clases. El etiquetado incluye búsquedas de raíces, ordenamiento de $c$ regiones y rellenos de cajas. Con $U$ el costo total de las operaciones de conjuntos disjuntos y $b_i$ puntos extremos usados para la envolvente, una cota es $O(N+U+c\log c+\sum_i B_i+\sum_i b_i\log b_i)$. Memoria $O(N)$; no se afirma linealidad estricta ni la cota de unión por rango, que no se implementa.
+\clearpage
+\begin{algorithm}[H]
+\caption{Etiquetado por color mediante Union-Find}\label{alg:union}
+\begin{algorithmic}[1]
+\Require Matriz de clases $C$, radio $R=3$, fracción $f=0.35$, área mínima 50
+\Ensure Matriz de etiquetas finales $L$
+\State Agrupar rojo y naranja en una misma clase de unión
+\State Inicializar etiquetas y conjuntos disjuntos vacíos
+\For{cada píxel clasificado}
+    \State Examinar vecinos ya visitados del mismo grupo a distancia local $R$
+    \If{no hay etiquetas vecinas compatibles}
+        \State Crear una etiqueta y un conjunto nuevo
+    \Else
+        \State Asignar una etiqueta vecina y unir las raíces compatibles
+        \State Comprimir los caminos durante la búsqueda de raíces
+    \EndIf
+\EndFor
+\State Compactar etiquetas según sus raíces y contar áreas
+\State Identificar la región vecina de mayor área para cada componente
+\State Ordenar componentes por área ascendente
+\For{cada componente en ese orden}
+    \If{su raíz difiere de la raíz vecina y su área es menor que $f$ veces la vecina}
+        \State Absorber el componente en la región vecina y actualizar áreas
+    \EndIf
+\EndFor
+\State Descartar regiones con menos de 50 píxeles y compactar etiquetas
+\For{cada componente restante}
+    \State Rellenar huecos internos en su caja delimitadora sin sustituir otras etiquetas
+\EndFor
+\State \Return $L$
+\end{algorithmic}
+\end{algorithm}
+
+
+\clearpage
+\section{Pose de la charola}
+\begin{algorithm}[H]
+\caption{Estimación de la pose de la charola mediante Kabsch}\label{alg:kabsch}
+\begin{algorithmic}[1]
+\Require Huecos corregidos por paralaje, modelo STL y centro de charola corregido
+\Ensure Destinos predichos $D^*$, ángulo $\theta_c$ y residual máximo
+\If{no se detectó ningún hueco}
+    \State \Return error de visión
+\EndIf
+\State Asociar cada hueco observado con su centro del modelo por color
+\State Expresar las observaciones en un marco cartesiano derecho
+\If{solo existe una correspondencia}
+    \State Añadir la correspondencia entre los centros de la charola
+\EndIf
+\State Calcular los centroides $\bar m$ y $\bar d$ de ambos conjuntos
+\State Centrar los conjuntos de puntos $M_c$ y $D_c$
+\State $Q\gets M_c^T D_c$
+\State Descomponer $Q$ mediante SVD: $Q=U\Sigma V^T$
+\State $R\gets V\operatorname{diag}(1,\operatorname{sign}(\det(VU^T)))U^T$
+\State $t\gets \bar d-R\bar m$ \Comment{Centroides como columnas}
+\State Obtener $\theta_c$ a partir de la matriz $R$
+\For{cada hueco $M_i$ del modelo}
+    \State $D_i^*\gets RM_i+t$
+    \State Convertir el destino al marco del área de trabajo
+\EndFor
+\State Calcular el residual máximo de los huecos observados
+\State \Return $D^*,\theta_c$ y residual máximo
+\end{algorithmic}
+\end{algorithm}
+\paragraph{Complejidad.} Para $h$ correspondencias y $n$ destinos, Kabsch cuesta $O(h+n)$ en tiempo y espacio. La SVD es de una matriz $2\times2$. La pose preliminar por momentos y la segmentación de la charola ya se contabilizan en la etapa 3.
+\noindent Pose preliminar usada en la clasificación: $\theta=\tfrac12\operatorname{atan2}(2C_{xy},C_{xx}-C_{yy})$. Kabsch determina la pose definitiva después de corregir el paralaje.
+
+
+\clearpage
+\section{Orientación de piezas y agarre}
+\begin{algorithm}[H]
+\caption{Orientación de las piezas y del poste de agarre}
+\begin{algorithmic}[1]
+\Require Piezas detectadas, imagen gris, homografía, simetrías y fases STL
+\Ensure Orientación de silueta $\theta_i$, agarre $\alpha_i$ y calidad $q_i$
+\For{cada pieza detectada $i$}
+    \State $\theta_i\gets 0$
+    \If{la pieza no es circular}
+        \State Extraer el contorno y convertirlo al marco cartesiano en mm
+        \If{el contorno contiene al menos ocho puntos}
+            \State Centrar los puntos del contorno
+            \State Obtener distancias radiales $r_j$ y ángulos $\phi_j$
+            \State $F_k\gets\sum_j r_j e^{-\mathrm{i}k\phi_j}$
+            \State $\theta_i\gets(\phi_{ref}-\arg F_k)/k$ módulo $360^\circ/k$
+            \State Elegir el representante angular centrado en cero
+        \EndIf
+    \EndIf
+    \State Delimitar una región de 7 mm alrededor del centroide
+    \State Obtener magnitudes $g_j$ y direcciones $\beta_j$ mediante Sobel
+    \State $G_4\gets\sum_j g_j e^{\mathrm{i}4\beta_j}$
+    \State $q_i\gets |G_4|/\max(\sum_j g_j,\varepsilon)$
+    \State Estimar el ángulo del poste a partir de $\arg(G_4)/4$
+    \State Transformar la dirección del poste al marco cartesiano de la mesa y asignarla a $\alpha_i$
+    \If{$q_i<0.25$}
+        \State $\alpha_i\gets\theta_i$
+    \EndIf
+\EndFor
+\State \Return $\theta,\alpha,q$
+\end{algorithmic}
+\end{algorithm}
+\paragraph{Complejidad.} Con $B_i$ píxeles de caja, $b_i$ de borde y $g_i$ de ventana de agarre, tiempo $O(\sum_i(B_i+b_i+g_i))$. Para siete piezas fijas, $O(N)$. Memoria auxiliar $O(N)$ como cota. Se calcula un armónico, no una FFT completa.
+
+
+\clearpage
+\section{Paralaje y coordenadas}
+\begin{algorithm}[H]
+\caption{Corrección por paralaje y transformación al robot}
+\begin{algorithmic}[1]
+\Require $P,D,H,A,o$, alturas, ajustes, orientaciones y modelo STL
+\Ensure Poses válidas de recogida y colocación
+\State Estimar el nadir $N$ mediante el centro de la imagen completa
+\For{cada clase de pieza y hueco}
+    \State Seleccionar la altura $h$ correspondiente al tipo de objeto
+    \State $X_c\gets N+(X-N)(1-h/H_{cam})$
+\EndFor
+\State Corregir el centro de charola con la altura del hueco
+\State Obtener destinos $D^*$ y ángulo $\theta_c$ mediante el Algoritmo \ref{alg:kabsch}
+\For{cada pieza detectada $i$}
+    \State Transformar $P_i$ y $D_i^*$ al marco del robot restando $o$
+    \State Aplicar ajustes finos de recogida y colocación
+    \If{ambas posiciones están dentro del radio máximo configurado}
+        \State Transformar las direcciones de agarre, figura y charola
+        \State Obtener yaw de recogida considerando simetría de $90^\circ$
+        \If{la pieza es circular}
+            \State $\Delta\theta\gets0$
+        \Else
+            \State Obtener el giro mínimo equivalente según la simetría
+        \EndIf
+        \State Obtener yaw de colocación sumando el giro con signo calibrado
+        \State Registrar las poses válidas
+    \EndIf
+\EndFor
+\If{no existen poses válidas}
+    \State \Return error de visión
+\EndIf
+\State \Return poses de recogida y colocación
+\end{algorithmic}
+\end{algorithm}
+\paragraph{Complejidad.} Tiempo y almacenamiento de resultados $O(n+h)$; cada transformación tiene dimensión fija. El costo de Kabsch se contabiliza en la etapa 4. El radio de alcance se lee de los parámetros; 415 mm es el valor utilizado.
+
+
+\clearpage
+\section{Optimización del orden}
+\begin{algorithm}[H]
+\caption{Optimización del orden mediante ramificación y poda}
+\begin{algorithmic}[1]
+\Require Poses $P,D$, HOME, radio de bloqueo, velocidad $v$, aceleración $a$
+\Ensure Mejor orden $O^*$ y tiempo XY estimado $T^*$
+\State Calcular tiempos de traslado con perfiles triangular o trapezoidal
+\State Construir costos desde HOME, costos entre piezas y matriz de bloqueos
+\State Acumular costo fijo $F$ de recoger y transportar cada pieza a su destino
+\State Calcular el costo mínimo de entrada $m_j$ de cada pieza
+\State $UB\gets\infty$; $O^*\gets\varnothing$
+\State Construir una secuencia inicial eligiendo la entrada factible más barata
+\If{la secuencia inicial está completa}
+    \State Guardar su orden en $O^*$ y su costo variable en $UB$
+\EndIf
+\State Inicializar DFS iterativo con una secuencia parcial vacía
+\While{existan niveles por explorar}
+    \State Seleccionar el siguiente candidato no explorado del nivel
+    \If{se agotaron los candidatos del nivel}
+        \State Retroceder y liberar la última pieza seleccionada
+    \ElsIf{el candidato no está usado ni bloqueado por piezas colocadas}
+        \State Calcular costo acumulado $c$ al añadir el candidato
+        \State $LB\gets c+\sum_{j\text{ pendientes tras añadir candidato}}m_j$
+        \If{$LB<UB$}
+            \State Añadir candidato y marcarlo como usado
+            \If{la secuencia está completa}
+                \State $O^*\gets$ secuencia actual; $UB\gets c$
+                \State Liberar el candidato y continuar en el mismo nivel
+            \Else
+                \State Avanzar al siguiente nivel y reiniciar sus candidatos
+            \EndIf
+        \Else
+            \State Descartar la rama
+        \EndIf
+    \EndIf
+\EndWhile
+\If{$UB=\infty$}
+    \State \Return error: no existe un orden factible
+\EndIf
+\State \Return $O^*,UB+F$
+\end{algorithmic}
+\end{algorithm}
+\paragraph{Complejidad.} Preprocesamiento $O(n^2)$; vecino más cercano con restricciones $O(n^3)$. El árbol tiene $\Theta(n!)$ estados sin poda. Una cota conservadora de tiempo es $O(n^2n!)$, incluyendo comprobación de candidatos y cotas. Memoria $O(n^2)$ por matrices; estado DFS $O(n)$. El objetivo modela traslados XY y no incluye el regreso final a HOME.
+
+
+\clearpage
+\section{Generación y ejecución}
+\begin{algorithm}[H]
+\caption{Generación y ejecución del plan Pick and Place}
+\begin{algorithmic}[1]
+\Require Orden óptimo, poses, alturas, velocidades y modo de ejecución
+\Ensure Archivo de movimientos y estado de ejecución
+\State Iniciar el plan con una instrucción HOME
+\For{cada pieza $i$ en el orden óptimo}
+    \State Añadir movimiento sobre la pieza a altura segura con yaw de agarre
+    \State Añadir descenso a la altura de agarre
+    \State Añadir cierre de pinza y tiempo de espera
+    \State Añadir elevación a la altura segura
+    \State Añadir traslado sobre el destino con yaw de colocación
+    \State Añadir descenso a la altura de liberación
+    \State Añadir apertura de pinza y tiempo de espera
+\EndFor
+\State Añadir elevación desde el último destino, retorno a HOME y fin
+\State Guardar el plan temporal y renombrarlo como archivo definitivo
+\State Mostrar y guardar los resultados de visión
+\If{la ejecución física está habilitada}
+    \State Enviar el plan al ejecutor (Algoritmo \ref{alg:python})
+    \If{el ejecutor devuelve un error}
+        \State \Return error de ejecución
+    \EndIf
+\EndIf
+\State \Return plan y estado
+\end{algorithmic}
+\end{algorithm}
+\paragraph{Complejidad.} El generador escribe $7n+3$ órdenes ejecutables (incluyendo HOME inicial, elevación final y HOME final), además de FIN. Tiempo $O(n)$ y archivo $O(n)$; Python conserva el plan en memoria $O(n)$. Diagnósticos de imagen se contabilizan aparte. No se modela el tiempo físico ni el controlador interno del SDK.
+\clearpage
+\begin{algorithm}[H]
+\caption{Validación y ejecución de órdenes en Python}\label{alg:python}
+\begin{algorithmic}[1]
+\Require Archivo de movimientos y opción de ejecución en seco
+\Ensure Estado de ejecución
+\State Leer todas las órdenes y comprobar que exista FIN al final
+\For{cada orden del archivo}
+    \State Validar tipo y argumentos de la orden
+    \If{la orden es MOV}
+        \State Comprobar alcance radial, altura, velocidad y aceleración
+    \EndIf
+    \If{la orden es inválida}
+        \State \Return código 2
+    \EndIf
+\EndFor
+\If{modo seco}
+    \State \Return código 0 sin conectar el robot
+\EndIf
+\State Conectar al robot; si falla, devolver código 3
+\State Limpiar errores, habilitar movimiento y configurar modo y estado
+\For{dos ciclos de preparación}
+    \State Cerrar la pinza, esperar 1 s, abrirla y esperar 1 s
+\EndFor
+\State Detener accionamiento de la pinza
+\For{cada orden válida}
+    \State Ejecutar HOME, MOV o PINZA según corresponda
+    \State Esperar fin de movimiento o pausa de pinza y revisar respuesta
+    \If{ocurre un error de ejecución}
+        \State Intentar recuperar estado y elevar hasta altura segura si procede
+        \State Desconectar y devolver código 1
+    \EndIf
+\EndFor
+\State Desconectar y devolver código 0
+\end{algorithmic}
+\end{algorithm}
+\noindent La validación de límites no comprueba colisiones ni confirma físicamente el estado de la pinza.
+
+
+\clearpage
+\section{Verificación visual}
+\begin{algorithm}[H]
+\caption{Verificación visual de la colocación}
+\begin{algorithmic}[1]
+\Require Imagen inicial, destinos predichos, homografía, piezas detectadas
+\Ensure Estado de los siete huecos e imagen de verificación
+\State Capturar una segunda imagen con el robot en HOME
+\State Recortar y convertir a escala de grises
+\For{cada pieza detectada inicialmente}
+    \State Medir magnitud promedio de Sobel en su ventana de agarre de 7 mm
+\EndFor
+\State Obtener la mediana de las mediciones como referencia $E_{ref}$
+\State Reclasificar colores y detectar charola y componentes de la segunda imagen
+\State Identificar las piezas válidas que permanecen fuera de la charola
+\State $vacios\gets0$
+\For{cada destino físico $D_i^*$}
+    \State Predecir posición aparente del poste con altura de 19 mm
+    \State Transformar esa posición a píxeles mediante la homografía inversa
+    \State Medir magnitud promedio de Sobel $E_i$ alrededor del poste esperado
+    \If{$E_i\geq0.65E_{ref}$ y la pieza no se detecta fuera de la charola}
+        \State Marcar hueco lleno con cruz verde
+    \Else
+        \State Marcar hueco vacío con X roja y registrar motivo probable
+        \State $vacios\gets vacios+1$
+    \EndIf
+\EndFor
+\State Guardar y mostrar la imagen de verificación
+\If{$vacios>0$}
+    \State \Return código 4 (sin reintento automático)
+\EndIf
+\State \Return código 0
+\end{algorithmic}
+\end{algorithm}
+
+\paragraph{Complejidad.} La segunda clasificación y etiquetado tienen la misma cota que la etapa 3; se añaden ventanas Sobel y una mediana de hasta siete referencias. La comprobación de destinos usa una búsqueda lineal en el plan por clase. Para siete clases fijas, estos costos adicionales son $O(N)$ como cota. Memoria $O(N)$.
+
+
+\clearpage
+\section*{Resumen de complejidad}
+\addcontentsline{toc}{section}{Resumen de complejidad}
+\begin{center}
+\begin{tabular}{p{4.5cm}p{7.4cm}}
+\toprule Etapa & Tiempo (cota superior)\\\midrule
+Cámara & $O(N+\sum_i B_i+m^4)$\\
+Robot & $O(p+q)$\\
+Detección & $O(N+U+c\log c+\sum_i B_i+\sum_i b_i\log b_i)$\\
+Kabsch & $O(h+n)$\\
+Orientación & $O(\sum_i(B_i+b_i+g_i))$\\
+Paralaje y coordenadas & $O(n+h)$\\
+Optimización & $O(n^2n!)$\\
+Generación y ejecución & $O(n)$ (órdenes, no tiempo físico)\\
+\\\bottomrule
+\end{tabular}
+\end{center}
+\noindent $N$: píxeles; $m$: marcas candidatas; $p,q$: puntos de ajuste y validación; $c$: componentes; $B_i$: área de caja delimitadora; $b_i$: puntos de envolvente o borde según etapa; $g_i$: píxeles de ventana; $U$: costo de Union-Find; $h$: huecos observados; $n$: piezas. El código nuevo ordena regiones y recorre cajas, por lo que no se garantiza $O(N)$ para toda imagen. La verificación detecta posibles fallos pero no replanifica ni garantiza el encaje físico.
+
+
+\end{document}

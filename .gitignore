@@ -2,6 +2,13 @@
 #  TE2004B-Origin-PickPlace-Lite6 - qué NO se sube
 # =====================================================================
 
+# ---------- Carpeta de trabajo local de MATLAB (las versiones limpias están en matlab/ y pi/) ----------
+Robot_arm/
+
+# ---------- Resultados de los scripts de prueba ----------
+piezas_etapa1.mat
+vision_completa.mat
+
 # ---------- Secretos ----------
 .env
 .env.*
@@ -54,7 +61,8 @@ __pycache__/
 .ipynb_checkpoints/
 
 # ---------- Archivos que se generan en cada corrida (Pi) ----------
-# Se versionan: params.txt, calib_robot.txt, home.txt, movimientos_prueba.txt
+# Se versionan: params.txt, calib_robot.txt, movimientos_prueba.txt
+home.txt
 *.tmp
 *.ppm
 movimientos.txt

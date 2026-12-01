@@ -1,0 +1,25 @@
+# params.txt - parametros de rasp_vision (un valor por linea, en ESTE orden; '#' = comentario)
+90      # 1  Zagarre [mm]: Z al cerrar la pinza sobre la pieza
+17      # 2  Zsoltar = Zagarre + este valor [mm]
+150     # 3  Zsegura [mm]: altura de traslado
+180     # 4  roll [grados]
+0       # 5  pitch [grados]
+415     # 6  alcanceMax [mm]
+-1 0    # 7-8  trimPick  [dX dY] mm (marco del robot; +X = izquierda en la imagen)
+0 0     # 9-10 trimPlace [dX dY] mm
+1       # 11 signoYaw (+1 / -1)
+0       # 12 offsetYaw [grados]
+300     # 13 vXY [mm/s]   (ejecutar.py limita a 300)
+2000    # 14 aXY [mm/s2]  (limite 2000)
+120     # 15 vZ  [mm/s]
+1000    # 16 aZ  [mm/s2]
+0.8     # 17 tPinza [s]
+30      # 18 radioLibre [mm]: no soltar encima de una pieza aun no recogida
+630     # 19 Hcam [mm]: mesa -> camara (paralaje)
+10      # 20 hPieza [mm]
+4       # 21 hHueco [mm]: piso pintado del hueco (z = 4)
+200 0   # 22-23 X Y del robot en HOME [mm] (lee el valor real en UFACTORY Studio)
+300     # 24 exposicion de la camara [0.1 ms] (0 = automatica)
+4500    # 25 temperatura de blanco [K] (0 = automatica)
+1       # 26 moverRobot: 0 = solo genera el plan, 1 = HOME antes de la foto y ejecuta
+15      # 27 segundos que se muestra el resultado en el monitor
