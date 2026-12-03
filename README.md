@@ -70,7 +70,3 @@ DISPLAY=:0 $(find ~/MATLAB_ws -name rasp_vision.elf | head -1); echo "salida $?"
 | ![](media/workspace_top.jpg) | ![](media/camera_mount.png) | ![](media/gripper_open.png) |
 
 Detalles de piezas, charola, extensor e impresión en [`cad/README.md`](cad/README.md).
-
-## Autor
-
-Team **Origin**. Luis Fernando Salazar Hernández — Ingeniería en Robótica y Sistemas Digitales, Tec de Monterrey Campus Puebla.
